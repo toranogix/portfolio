@@ -4,15 +4,13 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js'
 import {texturesPaths, cameraPosition, cameraTarget, socialLinks, passionInfo, params, desktopUrl} from '../public/constants/constants.js'
-import gui from '../public/debug/debug.js'
 import { createAudioManager } from '../public/audio/audioManager.js'
 import { initMusicButton } from '../public/audio/musicButton.js'
 import { initSplash } from '../public/splash/splash.js'
 import { initPassionPanel } from '../public/passion/passionPanel.js'
-import {hoverEffect, loadVideoTexture, playVideoTexture, applyPlanarScreenUVs} from '../public/helper/helper.js'
+import {hoverEffect, loadVideoTexture, startVideoTextureLoading, playVideoTexture, applyPlanarScreenUVs} from '../public/helper/helper.js'
 import smokeVertexShader from "../public/shaders/smoke/vertex.glsl?raw";
 import smokeFragmentShader from "../public/shaders/smoke/fragment.glsl?raw";
-import { time } from 'three/tsl';
 import gsap from 'gsap'
 
 
@@ -27,6 +25,13 @@ let vinylDisk = null
 const gisLetterAnim = { peak: 0.2, periodSec: 3.5, staggerSec: 0.35 }
 let ball = null
 const occluderDepthMeshes = []
+let occluderMaterials = []
+let isOccluderActive = false
+let pointerDirty = true
+let lastRaycastTime = 0
+const RAYCAST_IDLE_INTERVAL_MS = 100
+let currentCursor = 'default'
+const socialKeys = Object.keys(socialLinks)
 
 const DESKTOP_IFRAME_WIDTH = 1290
 const DESKTOP_IFRAME_HEIGHT = 720
@@ -51,8 +56,8 @@ const savedControlsLimits = {
     maxPolarAngle: Math.PI * 0.49,
 }
 
-// load video and display to screen mac
-const macScreenVideoTexture = loadVideoTexture(params.videoTexturePath);
+// load video and display to screen mac (download deferred until the 3D assets are ready)
+const macScreenVideoTexture = loadVideoTexture(params.videoTexturePath, 0, 0, { deferLoad: true });
 
 /* scene*/
 const canvas = document.querySelector('canvas.webgl')
@@ -65,12 +70,35 @@ scene.add(camera)
 const audioManager = createAudioManager(camera, scene)
 const musicButton = initMusicButton(audioManager)
 const passionPanel = initPassionPanel()
-const state = gui(audioManager, () => musicButton?.sync())
+const state = audioManager.state
+
+// debug GUI (lil-gui) is only downloaded when the user presses "h"
+let debugGui = null
+window.addEventListener('keydown', async (event) => {
+    if (event.key !== 'h') return
+    if (!debugGui) {
+        const { default: createGui } = await import('../public/debug/debug.js')
+        debugGui = createGui(audioManager, () => musicButton?.sync())
+        return
+    }
+    debugGui.show(debugGui._hidden)
+})
 const passionKeys = Object.keys(passionInfo)
 
 function getPassionEntry(objectName) {
     const key = passionKeys.find((passionKey) => objectName.includes(passionKey))
     return key ? passionInfo[key] : null
+}
+
+// prefetch passion media on hover so the panel opens instantly on click
+const prefetchedMedia = new Set()
+function prefetchPassionMedia(objectName) {
+    const src = getPassionEntry(objectName)?.image
+    if (!src || prefetchedMedia.has(src)) return
+    prefetchedMedia.add(src)
+    const img = new Image()
+    img.decoding = 'async'
+    img.src = src
 }
 
 function isPassionObject(objectName) {
@@ -126,11 +154,11 @@ window.addEventListener('resize', () => {
 /* raycaster + get mouse mouvement */
 const raycaster = new THREE.Raycaster()
 const mouse = new THREE.Vector2()
-const touch = new THREE.Vector2()
 
 window.addEventListener('mousemove', (event) => {
     mouse.x = event.clientX / params.width * 2 - 1
     mouse.y = -(event.clientY / params.height) * 2 + 1
+    pointerDirty = true
     if (isCameraAnimating) return
 
     if (isDesktopFocused) {
@@ -142,13 +170,13 @@ window.addEventListener('mousemove', (event) => {
     if (isPointerOverDesktopHitbox()) focusDesktopScreen()
 })
 
-window.addEventListener('touchmove', (event) => {
-    touch.x = event.clientX / params.width * 2 - 1
-    touch.y = -(event.clientY / params.height) * 2 + 1
-})
-
-window.addEventListener('click', () => {
+window.addEventListener('click', (event) => {
     if (isCameraAnimating || isDesktopFocused) return
+    // raycast at the exact click position (taps on mobile don't always move the mouse first)
+    mouse.x = event.clientX / params.width * 2 - 1
+    mouse.y = -(event.clientY / params.height) * 2 + 1
+    raycaster.setFromCamera(mouse, camera)
+    currentIntersects = raycaster.intersectObjects(objectsToIntersect)
     if (currentIntersects && currentIntersects.length > 0) {
         const object = currentIntersects[0].object
 
@@ -190,6 +218,7 @@ controls.maxAzimuthAngle = savedControlsLimits.maxAzimuthAngle
 controls.minPolarAngle = savedControlsLimits.minPolarAngle
 controls.maxPolarAngle = savedControlsLimits.maxPolarAngle
 controls.target.set(cameraTarget.x, cameraTarget.y, cameraTarget.z)
+controls.addEventListener('change', () => { pointerDirty = true })
 
 /* textures map + loader */
 const dracoLoader = new DRACOLoader()
@@ -211,34 +240,52 @@ loadingManager.onProgress = (_url, loaded, total) => {
 loadingManager.onLoad = () => {
     if (progressBar) progressBar.style.width = '100%';
     // if (progressLabel) progressLabel.textContent = 'Ready!';
+    // upload every texture / compile every shader now, so the first frames after START don't stutter
+    for (const texture of Object.values(texturesByPath)) renderer.initTexture(texture)
+    renderer.compile(scene, camera)
     onAssetsReady();
 };
 
-const textureLoader = new THREE.TextureLoader(loadingManager);
-Object.entries(texturesPaths).forEach(([key, path]) => {
-    textureLoader.load(path, (texture) => {
-        texture.flipY = false;
-        texture.colorSpace = THREE.SRGBColorSpace;
-        texturesMap[key] = texture;
-    });
-});
+// once the room is ready, start downloading the secondary media in the background
+assetsReadyPromise.then(() => {
+    startVideoTextureLoading(macScreenVideoTexture)
+    audioManager.preload()
+})
 
-const bedCover = textureLoader.load("/textures/bed_cover.webp")
-bedCover.flipY = false
-bedCover.colorSpace = THREE.SRGBColorSpace
+const textureLoader = new THREE.TextureLoader(loadingManager);
+// load each image file only once (several keys share the same file), synchronously
+// fill texturesMap so the GLB callback never runs before the textures exist
+const texturesByPath = {}
+function loadSharedTexture(path) {
+    const normalized = path.startsWith('/') ? path : `/${path}`
+    if (!texturesByPath[normalized]) {
+        const texture = textureLoader.load(normalized)
+        texture.flipY = false
+        texture.colorSpace = THREE.SRGBColorSpace
+        texturesByPath[normalized] = texture
+    }
+    return texturesByPath[normalized]
+}
+for (const [key, path] of Object.entries(texturesPaths)) {
+    texturesMap[key] = loadSharedTexture(path)
+}
+const texturesKeys = Object.keys(texturesMap)
+
+const bedCover = loadSharedTexture("/textures/bed_cover.webp")
 
 const loader = new GLTFLoader(loadingManager);
 loader.setDRACOLoader(dracoLoader);
 loader.load("/model/room_portfolio.glb", (glb) => {
     glb.scene.traverse((child) => {
         if(child.isMesh){
-            Object.keys(texturesMap).forEach((key) => {
-                if(child.name.includes(key)){
-                    const material = new THREE.MeshBasicMaterial({map: texturesMap[key]});
-                    child.material = material;
-                    child.material.needsUpdate = true;
-                }
-                });
+            // last matching key wins (same behaviour as before, but a single material per mesh)
+            let textureKey = null
+            for (const key of texturesKeys) {
+                if (child.name.includes(key)) textureKey = key
+            }
+            if (textureKey) {
+                child.material = new THREE.MeshBasicMaterial({map: texturesMap[textureKey]})
+            }
 
                 // list objects to intersect (targets + passion props)
                 if (child.name.includes("target") || isPassionObject(child.name)) {
@@ -341,8 +388,7 @@ loader.load("/model/room_portfolio.glb", (glb) => {
             if (!obj.isMesh) return;
             const name = (obj.name || "").toLowerCase();
             if (name.includes("background")) return;
-            const objBox = new THREE.Box3().setFromObject(obj);
-            bbox.union(objBox);
+            bbox.expandByObject(obj);
         });
         if (!bbox.isEmpty()) {
             const floorY = bbox.min.y;
@@ -350,6 +396,14 @@ loader.load("/model/room_portfolio.glb", (glb) => {
             minCameraY = floorY + margin;
             controls.target.y = Math.max(controls.target.y, minCameraY);
         }
+
+        // materials hidden (depth only) during the occluder pass, collected once
+        const occluderMaterialSet = new Set()
+        for (const mesh of occluderDepthMeshes) {
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+            for (const mat of mats) if (mat) occluderMaterialSet.add(mat)
+        }
+        occluderMaterials = [...occluderMaterialSet]
     });
 
 
@@ -378,7 +432,8 @@ const smoke = new THREE.Mesh(smokeGeometry, smokeMaterial)
 smoke.position.set(-0.119, 1.90, 0.01)
 scene.add(smoke)
 
-const clock = new THREE.Clock()
+const timer = new THREE.Timer()
+timer.connect(document)
 
 
 animate()
@@ -389,8 +444,9 @@ animate()
 // ==========================================================================
 function animate(timestamps) {
 
-    const elapsedTime = clock.getElapsedTime()
     window.requestAnimationFrame(animate)
+    timer.update(timestamps)
+    const elapsedTime = timer.getElapsed()
     controls.update()
 
     // update smoke
@@ -430,53 +486,75 @@ function animate(timestamps) {
         letter.position.y = y0 + peak * w
     })
     
-    // raycaster elements
+    // raycaster elements: only when the pointer / camera moved, otherwise at a low rate
+    // (some targets move on their own, e.g. the GIS letters)
+    const now = performance.now()
+    if (pointerDirty || now - lastRaycastTime > RAYCAST_IDLE_INTERVAL_MS) {
+        pointerDirty = false
+        lastRaycastTime = now
+        updateHover()
+    }
+
+    renderer.render(scene, camera)
+    const overlayVisible = syncDesktopOverlay()
+
+    // occluder pass is only needed while the iframe is on screen
+    if (overlayVisible) {
+        for (const mat of occluderMaterials) mat.colorWrite = false
+        camera.layers.set(1)
+        occluderRenderer.render(scene, camera)
+        camera.layers.set(0)
+        for (const mat of occluderMaterials) mat.colorWrite = true
+        isOccluderActive = true
+    } else if (isOccluderActive) {
+        occluderRenderer.clear()
+        isOccluderActive = false
+    }
+}
+
+/**
+ * Raycast under the pointer and update hover effects + cursor
+ */
+function updateHover() {
     raycaster.setFromCamera(mouse, camera)
     currentIntersects = raycaster.intersectObjects(objectsToIntersect)
-    if(currentIntersects && currentIntersects.length > 0){
+    if(currentIntersects.length > 0){
 
         const currentIntersectedObject = currentIntersects[0].object
         const isClickable =
             isDesktopHitbox(currentIntersectedObject)
-            || Object.keys(socialLinks).some((key) => currentIntersectedObject.name.includes(key))
+            || socialKeys.some((key) => currentIntersectedObject.name.includes(key))
             || isPassionObject(currentIntersectedObject.name)
-        canvas.style.cursor = isClickable ? 'pointer' : 'default'
+        setCursor(isClickable ? 'pointer' : 'default')
 
         if(currentIntersectedObject !== currentHoveredObject){
             if (currentHoveredObject && !skipsHoverEffect(currentHoveredObject.name)) {
                 hoverEffect(currentHoveredObject, false, 1, smoke)
             }
             currentHoveredObject = currentIntersectedObject
+            prefetchPassionMedia(currentHoveredObject.name)
             if (!skipsHoverEffect(currentHoveredObject.name)) {
                 hoverEffect(currentHoveredObject, true, 1.3, smoke)
             }
         }
     } else {
-        canvas.style.cursor = 'default'
+        setCursor('default')
         if (currentHoveredObject && !skipsHoverEffect(currentHoveredObject.name)) {
             hoverEffect(currentHoveredObject, false, 1, smoke)
         }
         currentHoveredObject = null
     }
-        renderer.render(scene, camera)
-        syncDesktopOverlay()
+}
 
-        for (const mesh of occluderDepthMeshes) {
-            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-            for (const mat of mats) {
-                if (mat) mat.colorWrite = false
-            }
-        }
-        camera.layers.set(1)
-        occluderRenderer.render(scene, camera)
-        camera.layers.set(0)
-        for (const mesh of occluderDepthMeshes) {
-            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
-            for (const mat of mats) {
-                if (mat) mat.colorWrite = true
-            }
-        }
-    }
+/**
+ * Avoid touching the DOM style every frame
+ * @param {string} cursor
+ */
+function setCursor(cursor) {
+    if (cursor === currentCursor) return
+    currentCursor = cursor
+    canvas.style.cursor = cursor
+}
 
 /**
  * Ensure the object has the necessary user data for the hover effect
@@ -577,8 +655,10 @@ function signedQuadArea(dest) {
 /**
  * Keep the iframe glued to the desktop screen using the WebGL camera projection
  */
+let lastOverlayVisibility = null
+let lastOverlayTransform = null
 function syncDesktopOverlay() {
-    if (!desktopOverlay || !desktopScreenMesh || !desktopCornersLocal) return
+    if (!desktopOverlay || !desktopScreenMesh || !desktopCornersLocal) return false
 
     desktopScreenMesh.updateWorldMatrix(true, false)
     camera.updateMatrixWorld()
@@ -588,7 +668,7 @@ function syncDesktopOverlay() {
     for (let i = 0; i < 4; i++) {
         const world = desktopCornerWorld[i].copy(desktopCornersLocal[i])
         desktopScreenMesh.localToWorld(world)
-        if (world.clone().applyMatrix4(camera.matrixWorldInverse).z > 0) behind = true
+        if (desktopNdc.copy(world).applyMatrix4(camera.matrixWorldInverse).z > 0) behind = true
         desktopNdc.copy(world).project(camera)
         dest.push({
             x: (desktopNdc.x * 0.5 + 0.5) * params.width,
@@ -600,8 +680,16 @@ function syncDesktopOverlay() {
         ? quadToMatrix3d(DESKTOP_IFRAME_WIDTH, DESKTOP_IFRAME_HEIGHT, dest)
         : null
 
-    desktopOverlay.style.visibility = matrix ? 'visible' : 'hidden'
-    if (matrix) desktopOverlay.style.transform = matrix
+    const visibility = matrix ? 'visible' : 'hidden'
+    if (visibility !== lastOverlayVisibility) {
+        desktopOverlay.style.visibility = visibility
+        lastOverlayVisibility = visibility
+    }
+    if (matrix && matrix !== lastOverlayTransform) {
+        desktopOverlay.style.transform = matrix
+        lastOverlayTransform = matrix
+    }
+    return Boolean(matrix)
 }
 
 /**

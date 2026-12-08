@@ -7,8 +7,12 @@
     <title>Chromangix - Portfolio</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <!-- non render-blocking web font -->
+    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap">
+    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
     <link rel="preload" href="/model/room_portfolio.glb" as="fetch" crossorigin="anonymous">
+    <link rel="preload" href="/draco/draco_wasm_wrapper.js" as="fetch" crossorigin="anonymous">
+    <link rel="preload" href="/draco/draco_decoder.wasm" as="fetch" crossorigin="anonymous">
     <link rel="stylesheet" href="./style.css">
 </head>
 <body>

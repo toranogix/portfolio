@@ -78,19 +78,26 @@ export function hoverEffect(object, isHovering, scale, smoke){
  * @param {string} path - the path to the video texture
  * @param {number} [offSetX=0] - the offset of the video texture on the x axis
  * @param {number} [offSetY=0] - the offset of the video texture on the y axis
+ * @param {{ deferLoad?: boolean }} [options] - deferLoad: don't download the video until
+ *   startVideoTextureLoading / playVideoTexture is called (keeps bandwidth for critical assets)
  * @returns {THREE.VideoTexture}
  */
-export function loadVideoTexture(path, offSetX = 0, offSetY = 0){
+export function loadVideoTexture(path, offSetX = 0, offSetY = 0, { deferLoad = false } = {}){
     const video = document.createElement('video')
-    video.src = path
     video.crossOrigin = 'anonymous'
     video.loop = true
     video.muted = true
     video.playsInline = true
-    video.autoplay = true
-    video.preload = 'auto'
     video.setAttribute('playsinline', '')
-    video.play().catch(() => {})
+    video.dataset.src = path
+    if (deferLoad) {
+        video.preload = 'none'
+    } else {
+        video.autoplay = true
+        video.preload = 'auto'
+        video.src = path
+        video.play().catch(() => {})
+    }
 
     const videoTexture = new THREE.VideoTexture(video)
     videoTexture.colorSpace = THREE.SRGBColorSpace
@@ -109,8 +116,21 @@ export function loadVideoTexture(path, offSetX = 0, offSetY = 0){
 export function playVideoTexture(texture) {
     const video = texture?.image
     if (video && typeof video.play === 'function') {
+        startVideoTextureLoading(texture)
         video.play().catch(() => {})
     }
+}
+
+/**
+ * Start downloading a deferred video texture (no-op if already started).
+ * @param {THREE.VideoTexture} texture
+ */
+export function startVideoTextureLoading(texture) {
+    const video = texture?.image
+    if (!video || video.getAttribute('src')) return
+    video.preload = 'auto'
+    video.src = video.dataset.src
+    video.load()
 }
 
 /**

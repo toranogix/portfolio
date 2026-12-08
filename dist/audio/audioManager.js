@@ -11,25 +11,29 @@ export function createAudioManager(camera, scene, options = {}) {
     let soundTrack = null;
     const state = { isPlaying: false };
 
+    let initPromise = null;
+
+    /** Create the audio graph and download/decode the track (only once). */
     function init() {
-        if (soundListener) return Promise.resolve();
+        if (initPromise) return initPromise;
         soundListener = new THREE.AudioListener();
         camera.add(soundListener);
         soundTrack = new THREE.Audio(soundListener);
 
-        return new Promise((resolve) => {
+        initPromise = new Promise((resolve) => {
             new THREE.AudioLoader().load(src, (buffer) => {
                 soundTrack.setBuffer(buffer);
                 soundTrack.setLoop(loop);
                 soundTrack.setVolume(volume);
                 scene.add(soundTrack);
                 resolve();
-            });
+            }, undefined, () => resolve());
         });
+        return initPromise;
     }
 
     async function play() {
-        if (!soundListener) await init();
+        await init();
         if (!soundTrack?.buffer) return;
         await soundListener.context.resume();
         soundTrack.play();
@@ -48,5 +52,5 @@ export function createAudioManager(camera, scene, options = {}) {
         else await play();
     }
 
-    return { play, stop, toggle, state };
+    return { play, stop, toggle, preload: init, state };
 }

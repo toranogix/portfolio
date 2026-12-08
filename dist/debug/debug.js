@@ -9,8 +9,6 @@ import GUI from 'lil-gui'
  */
 export default function gui(audioManager, onSoundToggle = null){
     const gui = new GUI();
-    gui.close()
-    gui.hide()
     gui.title("UI")
     
     const soundFolder = gui.addFolder("Sound")
@@ -21,13 +19,8 @@ export default function gui(audioManager, onSoundToggle = null){
         }
     }
     
-    window.addEventListener('keydown', (event) => {
-        if(event.key === 'h'){
-            gui.show(gui._hidden);
-        }
-    })
     /*---------------------- tweaks ----------------------*/
     soundFolder.add(soundObj, "playSound").name("Play/stop sound")
 
-    return audioManager.state
+    return gui
 }
