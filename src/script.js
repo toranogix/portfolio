@@ -69,7 +69,7 @@ camera.position.set(cameraPosition.x, cameraPosition.y, cameraPosition.z)
 scene.add(camera)
 const audioManager = createAudioManager(camera, scene)
 const musicButton = initMusicButton(audioManager)
-const passionPanel = initPassionPanel()
+const passionPanel = initPassionPanel({ onClose: () => setUrlHash('') })
 const state = audioManager.state
 
 // debug GUI (lil-gui) is only downloaded when the user presses "h"
@@ -101,6 +101,45 @@ function prefetchPassionMedia(objectName) {
     img.src = src
 }
 
+// ---------- shareable deep links: https://site/#chess, https://site/#desktop ----------
+const DESKTOP_SLUG = 'desktop'
+const passionBySlug = Object.fromEntries(
+    Object.values(passionInfo).filter((entry) => entry.slug).map((entry) => [entry.slug, entry]),
+)
+
+/** Update the URL hash without adding a history entry or scrolling. */
+function setUrlHash(slug) {
+    const url = slug ? `#${slug}` : `${window.location.pathname}${window.location.search}`
+    if (window.location.hash === (slug ? `#${slug}` : '')) return
+    history.replaceState(null, '', url)
+}
+
+function openPassion(entry) {
+    passionPanel.open(entry)
+    if (entry.slug) setUrlHash(entry.slug)
+}
+
+/** Open whatever the current URL hash points to (called once the room is visible). */
+function openFromUrlHash() {
+    const slug = decodeURIComponent(window.location.hash.slice(1)).toLowerCase()
+    if (!slug) return
+    if (slug === DESKTOP_SLUG) {
+        passionPanel.close()
+        focusDesktopScreen()
+        return
+    }
+    const entry = passionBySlug[slug]
+    if (entry) {
+        exitDesktopFocus()
+        openPassion(entry)
+    }
+}
+
+let hasEnteredRoom = false
+window.addEventListener('hashchange', () => {
+    if (hasEnteredRoom) openFromUrlHash()
+})
+
 function isPassionObject(objectName) {
     return passionKeys.some((passionKey) => objectName.includes(passionKey))
 }
@@ -112,6 +151,9 @@ initSplash(async (withSound) => {
     musicButton?.show()
     if (withSound) await audioManager.play()
     musicButton?.sync()
+    hasEnteredRoom = true
+    // let the splash fade out before animating to the shared object
+    setTimeout(openFromUrlHash, 400)
 })
 
 
@@ -198,7 +240,7 @@ window.addEventListener('click', (event) => {
 
         const passion = getPassionEntry(object.name)
         if (passion) {
-            passionPanel.open(passion)
+            openPassion(passion)
         }
     }
 })
@@ -949,6 +991,7 @@ function focusDesktopScreen() {
         onComplete: () => {
             isCameraAnimating = false
             setDesktopInteractive(true)
+            setUrlHash(DESKTOP_SLUG)
             controls.update()
         },
     })
@@ -983,6 +1026,7 @@ function exitDesktopFocus() {
         onComplete: () => {
             applyControlsLimits(savedControlsLimits)
             isDesktopFocused = false
+            setUrlHash('')
             isCameraAnimating = false
             controls.enabled = true
             controls.update()

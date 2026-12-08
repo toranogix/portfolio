@@ -6,6 +6,7 @@ export default defineConfig({
     compression({ algorithm: 'brotliCompress', exclude: [/\.(webp|mp4|mp3|png)$/] }),
   ],
   root: 'src/',
+  envDir: '../',
 
   publicDir:'../public/',
   server:

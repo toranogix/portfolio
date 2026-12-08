@@ -1,8 +1,9 @@
 /**
  * Passion info panel (open / close / populate).
+ * @param {{ onClose?: () => void }} [options]
  * @returns {{ open: (entry: { title: string, description: string, image?: string, video?: string }) => void, close: () => void }}
  */
-export function initPassionPanel() {
+export function initPassionPanel({ onClose } = {}) {
     const panel = document.getElementById('passion-panel')
     const titleEl = document.getElementById('passion-panel-title')
     const bodyEl = document.getElementById('passion-panel-body')
@@ -54,15 +55,21 @@ export function initPassionPanel() {
         return true
     }
 
+    let isOpen = false
+
     function close() {
+        if (!isOpen) return
+        isOpen = false
         panel.classList.remove('passion-panel--open')
         backdrop?.classList.remove('passion-panel-backdrop--open')
         panel.setAttribute('aria-hidden', 'true')
         backdrop?.setAttribute('aria-hidden', 'true')
         resetMedia()
+        onClose?.()
     }
 
     function open(entry) {
+        isOpen = true
         titleEl.textContent = entry.title
         bodyEl.textContent = entry.description
         resetMedia()
@@ -97,5 +104,5 @@ export function initPassionPanel() {
         if (event.key === 'Escape') close()
     })
 
-    return { open, close }
+    return { open, close, isOpen: () => isOpen }
 }
